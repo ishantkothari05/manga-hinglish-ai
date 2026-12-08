@@ -6,3 +6,5 @@ pillow
 opencv-python-headless
 pytesseract
 requests
+deep-translator
+indic-transliteration
