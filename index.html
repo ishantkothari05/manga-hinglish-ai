@@ -171,6 +171,25 @@ Coordinates must be integers from 0 to 1000, measured relative to the full image
     const file=$("pdfFile").files[0], key=$("apiKey").value.trim(), model=$("model").value.trim();
     const start=parseInt($("startPage").value,10), end=parseInt($("endPage").value,10);
     if(!file){status("Please choose a PDF first.");return;}
+    try {
+  status("Uploading PDF to backend...");
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await fetch(
+    "https://manga-hinglish-ai.onrender.com/pdf-info",
+    { method: "POST", body: formData }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) throw new Error(data.detail || "Upload failed");
+
+  status("PDF uploaded successfully! Pages: " + data.pages);
+} catch (error) {
+  status("Upload failed: " + error.message);
+}
+return;
     if(!key){status("Paste your Gemini API key first.");return;}
     if(!model){status("Enter a model ID.");return;}
     if(!Number.isInteger(start)||!Number.isInteger(end)||start<1||end<start||end-start>4){
