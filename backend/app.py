@@ -1,11 +1,13 @@
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 import fitz
 import io
-import requests
 import pytesseract
 from PIL import Image
+from deep_translator import GoogleTranslator
+from indic_transliteration import sanscript
 
 app = FastAPI(title="Manga Hinglish AI")
 
@@ -24,37 +26,73 @@ def home():
 def health():
     return {"status": "OK"}
 
+@app.post("/pdf-info")
+async def pdf_info(file: UploadFile = File(...)):
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Please upload a PDF")
+
+    try:
+        content = await file.read()
+        pdf = fitz.open(stream=content, filetype="pdf")
+        pages = len(pdf)
+        pdf.close()
+
+        return {
+            "filename": file.filename,
+            "total_pages": pages,
+            "status": "PDF received successfully"
+        }
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid PDF")
+
+@app.post("/convert-page")
+async def convert_page(file: UploadFile = File(...)):
+    try:
+        content = await file.read()
+        pdf = fitz.open(stream=content, filetype="pdf")
+
+        if len(pdf) == 0:
+            raise HTTPException(status_code=400, detail="PDF is empty")
+
+        pix = pdf[0].get_pixmap(matrix=fitz.Matrix(1.5, 1.5))
+        image_bytes = pix.tobytes("png")
+        pdf.close()
+
+        return Response(content=image_bytes, media_type="image/png")
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Page conversion failed")
+
 def translate_to_hinglish(text):
     if not text.strip():
         return ""
 
-    chunks = [text[i:i+450] for i in range(0, len(text), 450)]
-    translated = []
+    translator = GoogleTranslator(source="en", target="hi")
+    chunks = [text[i:i+400] for i in range(0, len(text), 400)]
+
+    hindi_parts = []
 
     for chunk in chunks:
-        response = requests.get(
-            "https://api.mymemory.translated.net/get",
-            params={
-                "q": chunk,
-                "langpair": "en|hi"
-            },
-            timeout=30
-        )
-        response.raise_for_status()
-        data = response.json()
-        result = data.get("responseData", {}).get("translatedText", "")
-        translated.append(result)
+        result = translator.translate(chunk)
+        hindi_parts.append(result or "")
 
-    return "\n".join(translated)
+    hindi_text = "\n".join(hindi_parts)
+
+    return sanscript.transliterate(
+        hindi_text,
+        sanscript.DEVANAGARI,
+        sanscript.ITRANS
+    )
 
 @app.post("/read-text")
 async def read_text(file: UploadFile = File(...)):
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Please upload a PDF")
 
-    content = await file.read()
-
     try:
+        content = await file.read()
         pdf = fitz.open(stream=content, filetype="pdf")
 
         if len(pdf) == 0:
