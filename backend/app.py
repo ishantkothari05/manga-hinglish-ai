@@ -6,7 +6,6 @@ import pymupdf
 import pytesseract
 from PIL import Image
 import gc
-import io
 
 app = FastAPI(title="Manga Hinglish AI")
 
@@ -17,9 +16,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 @app.get("/")
 def home():
     return {"message": "Manga Hinglish AI is running"}
+
+
+@app.head("/")
+def home_head():
+    return Response(status_code=200)
 
 
 @app.get("/health")
@@ -135,14 +140,14 @@ async def read_text(file: UploadFile = File(...)):
 
         page = pdf[0]
 
-        # Extract text directly when available
+        # First try selectable PDF text
         extracted = page.get_text("text")
 
-        # OCR only for image-based pages
+        # Faster OCR for scanned manga pages
         if not extracted.strip():
 
             pix = page.get_pixmap(
-                matrix=pymupdf.Matrix(1, 1),
+                matrix=pymupdf.Matrix(0.6, 0.6),
                 colorspace=pymupdf.csGRAY,
                 alpha=False
             )
@@ -154,12 +159,14 @@ async def read_text(file: UploadFile = File(...)):
             )
 
             del pix
+
+            image.thumbnail((1200, 1200))
             gc.collect()
 
             extracted = pytesseract.image_to_string(
                 image,
                 lang="eng",
-                config="--oem 3 --psm 6",
+                config="--oem 3 --psm 11",
                 timeout=25
             )
 
@@ -180,7 +187,7 @@ async def read_text(file: UploadFile = File(...)):
                 "pages_processed": 1
             }
 
-        # Translate after OCR resources are released
+        # Translate after releasing OCR resources
         try:
             hinglish = translate_to_hinglish(extracted)
             status = "Translation completed"
@@ -215,4 +222,3 @@ async def read_text(file: UploadFile = File(...)):
             image.close()
 
         gc.collect()
-        
