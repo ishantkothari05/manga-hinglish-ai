@@ -5,8 +5,8 @@ from fastapi.responses import Response
 import fitz
 import io
 import pytesseract
+import argostranslate.translate
 from PIL import Image
-from deep_translator import GoogleTranslator
 from indic_transliteration import sanscript
 
 app = FastAPI(title="Manga Hinglish AI")
@@ -26,11 +26,22 @@ def home():
 def health():
     return {"status": "OK"}
 
+def translate_to_hinglish(text):
+    if not text.strip():
+        return ""
+
+    hindi = argostranslate.translate.translate(
+        text, "en", "hi"
+    )
+
+    return sanscript.transliterate(
+        hindi,
+        sanscript.DEVANAGARI,
+        sanscript.ITRANS
+    )
+
 @app.post("/pdf-info")
 async def pdf_info(file: UploadFile = File(...)):
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Please upload a PDF")
-
     try:
         content = await file.read()
         pdf = fitz.open(stream=content, filetype="pdf")
@@ -65,27 +76,6 @@ async def convert_page(file: UploadFile = File(...)):
     except Exception:
         raise HTTPException(status_code=400, detail="Page conversion failed")
 
-def translate_to_hinglish(text):
-    if not text.strip():
-        return ""
-
-    translator = GoogleTranslator(source="en", target="hi")
-    chunks = [text[i:i+400] for i in range(0, len(text), 400)]
-
-    hindi_parts = []
-
-    for chunk in chunks:
-        result = translator.translate(chunk)
-        hindi_parts.append(result or "")
-
-    hindi_text = "\n".join(hindi_parts)
-
-    return sanscript.transliterate(
-        hindi_text,
-        sanscript.DEVANAGARI,
-        sanscript.ITRANS
-    )
-
 @app.post("/read-text")
 async def read_text(file: UploadFile = File(...)):
     if not file.filename.lower().endswith(".pdf"):
@@ -102,7 +92,9 @@ async def read_text(file: UploadFile = File(...)):
         pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
         image = Image.open(io.BytesIO(pix.tobytes("png")))
 
-        extracted = pytesseract.image_to_string(image, lang="eng")
+        extracted = pytesseract.image_to_string(
+            image, lang="eng"
+        )
         pdf.close()
 
         hinglish = translate_to_hinglish(extracted)
