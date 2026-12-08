@@ -5,7 +5,6 @@ from fastapi.responses import Response
 import pymupdf
 import pytesseract
 from PIL import Image
-from indic_transliteration import sanscript
 import gc
 import io
 
@@ -26,13 +25,19 @@ def home():
 def health():
     return {"status": "OK"}
 
+
 @app.post("/pdf-info")
 async def pdf_info(file: UploadFile = File(...)):
     try:
         content = await file.read()
-        pdf = pymupdf.open(stream=content, filetype="pdf")
+        pdf = pymupdf.open(
+            stream=content,
+            filetype="pdf"
+        )
+
         pages = len(pdf)
         pdf.close()
+
         del content
         gc.collect()
 
@@ -43,67 +48,14 @@ async def pdf_info(file: UploadFile = File(...)):
         }
 
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(
+            status_code=400,
+            detail=str(e)
+        )
 
 
 @app.post("/convert-page")
 async def convert_page(file: UploadFile = File(...)):
-    try:
-        content = await file.read()
-        pdf = pymupdf.open(stream=content, filetype="pdf")
-
-        if len(pdf) == 0:
-            raise HTTPException(status_code=400, detail="PDF is empty")
-
-        pix = pdf[0].get_pixmap(
-            matrix=pymupdf.Matrix(1, 1),
-            alpha=False
-        )
-
-        image_bytes = pix.tobytes("png")
-        pdf.close()
-
-        del content, pix
-        gc.collect()
-
-        return Response(
-            content=image_bytes,
-            media_type="image/png"
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-def translate_to_hinglish(text):
-    if not text.strip():
-        return ""
-
-    import argostranslate.translate
-
-    hindi = argostranslate.translate.translate(
-        text[:2000],
-        "en",
-        "hi"
-    )
-
-    return sanscript.transliterate(
-        hindi,
-        sanscript.DEVANAGARI,
-        sanscript.ITRANS
-    )
-
-
-@app.post("/read-text")
-async def read_text(file: UploadFile = File(...)):
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(
-            status_code=400,
-            detail="Please upload a PDF"
-        )
-
     try:
         content = await file.read()
 
@@ -118,50 +70,103 @@ async def read_text(file: UploadFile = File(...)):
                 detail="PDF is empty"
             )
 
-        page = pdf[0]
-
-        pix = page.get_pixmap(
+        pix = pdf[0].get_pixmap(
             matrix=pymupdf.Matrix(1, 1),
-            colorspace=pymupdf.csGRAY,
             alpha=False
         )
 
-        image = Image.frombytes(
-            "L",
-            [pix.width, pix.height],
-            pix.samples
-        )
+        image_bytes = pix.tobytes("png")
 
-        del pix
         pdf.close()
-        del content
+        del content, pix
         gc.collect()
 
-        extracted = pytesseract.image_to_string(
-            image,
-            lang="eng",
-            config="--psm 6"
+        return Response(
+            content=image_bytes,
+            media_type="image/png"
         )
 
-        image.close()
-        del image
-        gc.collect()
+    except HTTPException:
+        raise
 
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=str(e)
+        )
+
+
+@app.post("/read-text")
+async def read_text(file: UploadFile = File(...)):
+
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload a PDF"
+        )
+
+    pdf = None
+    image = None
+
+    try:
+        content = await file.read()
+
+        pdf = pymupdf.open(
+            stream=content,
+            filetype="pdf"
+        )
+
+        del content
+
+        if len(pdf) == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="PDF is empty"
+            )
+
+        page = pdf[0]
+
+        # First extract existing PDF text
+        extracted = page.get_text("text")
+
+        # Use OCR if PDF has no selectable text
         if not extracted.strip():
-            return {
-                "extracted_text": "",
-                "hinglish_text": "",
-                "status": "No readable text found on first page"
-            }
 
-        hinglish = translate_to_hinglish(extracted)
+            pix = page.get_pixmap(
+                matrix=pymupdf.Matrix(1, 1),
+                colorspace=pymupdf.csGRAY,
+                alpha=False
+            )
+
+            image = Image.frombytes(
+                "L",
+                [pix.width, pix.height],
+                pix.samples
+            )
+
+            del pix
+            gc.collect()
+
+            extracted = pytesseract.image_to_string(
+                image,
+                lang="eng",
+                config="--psm 6",
+                timeout=20
+            )
+
+        pdf.close()
+        pdf = None
+
+        if image:
+            image.close()
+            image = None
 
         gc.collect()
 
         return {
             "extracted_text": extracted,
-            "hinglish_text": hinglish,
-            "status": "Translation completed",
+            "hinglish_text": "",
+            "status": "OCR completed - translation test pending",
             "pages_processed": 1
         }
 
@@ -170,10 +175,18 @@ async def read_text(file: UploadFile = File(...)):
 
     except Exception as e:
         print("READ TEXT ERROR:", repr(e))
-        gc.collect()
 
         raise HTTPException(
             status_code=500,
-            detail="Reading or translation failed: " + str(e)
+            detail=str(e)
         )
-        
+
+    finally:
+        if pdf:
+            pdf.close()
+
+        if image:
+            image.close()
+
+        gc.collect()
+
