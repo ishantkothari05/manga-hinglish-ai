@@ -5,8 +5,6 @@ from fastapi.responses import Response
 import pymupdf
 import pytesseract
 from PIL import Image
-from indic_transliteration import sanscript
-import argostranslate.translate
 import gc
 import io
 
@@ -23,6 +21,7 @@ app.add_middleware(
 def home():
     return {"message": "Manga Hinglish AI is running"}
 
+
 @app.get("/health")
 def health():
     return {"status": "OK"}
@@ -30,62 +29,74 @@ def health():
 
 @app.post("/pdf-info")
 async def pdf_info(file: UploadFile = File(...)):
-    try:
-        content = await file.read()
-        pdf = pymupdf.open(stream=content, filetype="pdf")
-        pages = len(pdf)
-        pdf.close()
+    content = await file.read()
+    pdf = None
 
-        del content
-        gc.collect()
+    try:
+        pdf = pymupdf.open(stream=content, filetype="pdf")
 
         return {
             "filename": file.filename,
-            "total_pages": pages,
+            "total_pages": len(pdf),
             "status": "PDF received successfully"
         }
 
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    finally:
+        if pdf:
+            pdf.close()
+        del content
+        gc.collect()
+
 
 @app.post("/convert-page")
 async def convert_page(file: UploadFile = File(...)):
+    content = await file.read()
+    pdf = None
+
     try:
-        content = await file.read()
         pdf = pymupdf.open(stream=content, filetype="pdf")
 
         if len(pdf) == 0:
-            raise HTTPException(status_code=400, detail="PDF is empty")
+            raise HTTPException(400, "PDF is empty")
 
         pix = pdf[0].get_pixmap(
             matrix=pymupdf.Matrix(1, 1),
             alpha=False
         )
 
-        image_bytes = pix.tobytes("png")
-        pdf.close()
-
-        del content, pix
-        gc.collect()
+        result = pix.tobytes("png")
+        del pix
 
         return Response(
-            content=image_bytes,
+            content=result,
             media_type="image/png"
         )
 
     except HTTPException:
         raise
+
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    finally:
+        if pdf:
+            pdf.close()
+        del content
+        gc.collect()
 
 
 def translate_to_hinglish(text):
     if not text.strip():
         return ""
 
+    import argostranslate.translate
+    from indic_transliteration import sanscript
+
     hindi = argostranslate.translate.translate(
-        text[:1000],
+        text[:500],
         "en",
         "hi"
     )
@@ -120,17 +131,14 @@ async def read_text(file: UploadFile = File(...)):
         del content
 
         if len(pdf) == 0:
-            raise HTTPException(
-                status_code=400,
-                detail="PDF is empty"
-            )
+            raise HTTPException(400, "PDF is empty")
 
         page = pdf[0]
 
-        # First extract selectable text
+        # Extract text directly when available
         extracted = page.get_text("text")
 
-        # OCR only if selectable text is unavailable
+        # OCR only for image-based pages
         if not extracted.strip():
 
             pix = page.get_pixmap(
@@ -141,7 +149,7 @@ async def read_text(file: UploadFile = File(...)):
 
             image = Image.frombytes(
                 "L",
-                [pix.width, pix.height],
+                (pix.width, pix.height),
                 pix.samples
             )
 
@@ -152,7 +160,7 @@ async def read_text(file: UploadFile = File(...)):
                 image,
                 lang="eng",
                 config="--oem 3 --psm 6",
-                timeout=60
+                timeout=25
             )
 
         pdf.close()
@@ -172,22 +180,20 @@ async def read_text(file: UploadFile = File(...)):
                 "pages_processed": 1
             }
 
-        # Translate into Roman Hinglish
+        # Translate after OCR resources are released
         try:
             hinglish = translate_to_hinglish(extracted)
-            translation_status = "Translation completed"
+            status = "Translation completed"
 
         except Exception as e:
             print("TRANSLATION ERROR:", repr(e))
             hinglish = ""
-            translation_status = "OCR completed; translation failed"
-
-        gc.collect()
+            status = "OCR completed; translation unavailable"
 
         return {
             "extracted_text": extracted,
             "hinglish_text": hinglish,
-            "status": translation_status,
+            "status": status,
             "pages_processed": 1
         }
 
@@ -196,7 +202,6 @@ async def read_text(file: UploadFile = File(...)):
 
     except Exception as e:
         print("READ TEXT ERROR:", repr(e))
-
         raise HTTPException(
             status_code=500,
             detail=str(e)
