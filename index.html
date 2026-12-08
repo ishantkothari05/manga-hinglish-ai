@@ -226,5 +226,11 @@ Coordinates must be integers from 0 to 1000, measured relative to the full image
   });
 })();
 </script>
+  <script>
+fetch("https://manga-hinglish-ai.onrender.com/health")
+.then(response => response.json())
+.then(data => alert("Backend Connected: " + data.status))
+.catch(error => alert("Backend Connection Failed"));
+  </script>
 </body>
 </html>
