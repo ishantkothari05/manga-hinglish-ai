@@ -4,11 +4,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 import pymupdf
 import pytesseract
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image
 from indic_transliteration import sanscript
 import argostranslate.translate
-import io
 import gc
+import io
 
 app = FastAPI(title="Manga Hinglish AI")
 
@@ -59,7 +59,7 @@ async def convert_page(file: UploadFile = File(...)):
             raise HTTPException(status_code=400, detail="PDF is empty")
 
         pix = pdf[0].get_pixmap(
-            matrix=pymupdf.Matrix(1.5, 1.5),
+            matrix=pymupdf.Matrix(1, 1),
             alpha=False
         )
 
@@ -80,31 +80,21 @@ async def convert_page(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def improve_image(image):
-    image = image.convert("L")
-    image = ImageEnhance.Contrast(image).enhance(2.0)
-    image = ImageEnhance.Sharpness(image).enhance(2.0)
-    image = image.filter(ImageFilter.MedianFilter(size=3))
-    return image
-
-
 def translate_to_hinglish(text):
     if not text.strip():
         return ""
 
     hindi = argostranslate.translate.translate(
-        text[:1500],
+        text[:1000],
         "en",
         "hi"
     )
 
-    hinglish = sanscript.transliterate(
+    return sanscript.transliterate(
         hindi,
         sanscript.DEVANAGARI,
         sanscript.ITRANS
     )
-
-    return hinglish
 
 
 @app.post("/read-text")
@@ -137,14 +127,14 @@ async def read_text(file: UploadFile = File(...)):
 
         page = pdf[0]
 
-        # Extract selectable PDF text first
+        # First extract selectable text
         extracted = page.get_text("text")
 
-        # OCR for scanned manga pages
+        # OCR only if selectable text is unavailable
         if not extracted.strip():
 
             pix = page.get_pixmap(
-                matrix=pymupdf.Matrix(2, 2),
+                matrix=pymupdf.Matrix(1, 1),
                 colorspace=pymupdf.csGRAY,
                 alpha=False
             )
@@ -158,13 +148,11 @@ async def read_text(file: UploadFile = File(...)):
             del pix
             gc.collect()
 
-            image = improve_image(image)
-
             extracted = pytesseract.image_to_string(
                 image,
                 lang="eng",
-                config="--oem 3 --psm 11",
-                timeout=30
+                config="--oem 3 --psm 6",
+                timeout=60
             )
 
         pdf.close()
@@ -184,20 +172,22 @@ async def read_text(file: UploadFile = File(...)):
                 "pages_processed": 1
             }
 
-        # Translate extracted English into Roman Hinglish
+        # Translate into Roman Hinglish
         try:
             hinglish = translate_to_hinglish(extracted)
+            translation_status = "Translation completed"
 
-        except Exception as translation_error:
-            print("TRANSLATION ERROR:", repr(translation_error))
+        except Exception as e:
+            print("TRANSLATION ERROR:", repr(e))
             hinglish = ""
+            translation_status = "OCR completed; translation failed"
 
         gc.collect()
 
         return {
             "extracted_text": extracted,
             "hinglish_text": hinglish,
-            "status": "Processing completed",
+            "status": translation_status,
             "pages_processed": 1
         }
 
