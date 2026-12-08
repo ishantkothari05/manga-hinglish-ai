@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Manga Hinglish AI — Mobile MVP</title>
+<style>
+:root{color-scheme:dark;--bg:#10131a;--panel:#1a202b;--line:#30394a;--text:#f4f6fb;--muted:#aab4c5;--accent:#8b9cff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,Arial,sans-serif}
+main{max-width:850px;margin:auto;padding:18px 14px 48px}.hero{padding:20px;border:1px solid var(--line);border-radius:20px;background:linear-gradient(135deg,#202944,#171c28)}
+h1{font-size:26px;margin:0 0 7px}.muted{color:var(--muted);line-height:1.5}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-top:14px}
+label{display:block;font-weight:650;margin:12px 0 6px}input,select,button{font:inherit}input[type=password],input[type=text],input[type=file],select{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:#111722;color:var(--text)}
+button{width:100%;padding:13px 16px;border:0;border-radius:12px;background:var(--accent);color:#11172b;font-weight:750;margin-top:14px}
+button:disabled{opacity:.45}small{color:var(--muted);line-height:1.5;display:block;margin-top:7px}.progress{height:9px;background:#30394a;border-radius:20px;overflow:hidden;margin-top:12px}.bar{height:100%;width:0;background:#8b9cff;transition:width .2s}
+#status{white-space:pre-wrap;color:var(--muted);margin-top:10px}.pages{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}.pages img{width:100%;border-radius:8px;border:1px solid var(--line)}
+.warning{border-left:3px solid #e6b85c;padding:10px 12px;background:#28251d;border-radius:8px;color:#f4dfb1;font-size:13px;line-height:1.5}
+.row{display:flex;gap:10px;align-items:center}.row input{flex:1}.hide{display:none}
+</style>
+</head>
+<body>
+<main>
+  <section class="hero">
+    <h1>📖 Manga Hinglish AI</h1>
+    <div class="muted">Upload a PDF → AI reads each page → Hinglish dialogue overlay → download a new PDF.</div>
+    <p class="muted"><b>Mobile MVP v0.1</b> · Runs in your browser. Pages are sent to the AI provider for processing.</p>
+  </section>
+
+  <section class="panel">
+    <h2>1. Setup</h2>
+    <label for="apiKey">Gemini API key</label>
+    <input id="apiKey" type="password" autocomplete="off" placeholder="Paste your API key for this session">
+    <small>For personal testing only. This key stays in this page's memory and is not saved. Do not publish a website with a personal API key inside it. Provider access, age requirements and free quotas may apply.</small>
+    <label for="model">Model ID</label>
+    <input id="model" type="text" value="gemini-3.6-flash">
+    <small>If this model is unavailable to your API key, use a currently supported Flash model from the provider's model list.</small>
+  </section>
+
+  <section class="panel">
+    <h2>2. Upload Manga PDF</h2>
+    <input id="pdfFile" type="file" accept="application/pdf">
+    <label for="language">Original dialogue language</label>
+    <select id="language">
+      <option value="Detect automatically">Auto detect</option>
+      <option value="English">English</option>
+      <option value="Japanese">Japanese</option>
+      <option value="Korean">Korean</option>
+      <option value="Chinese">Chinese</option>
+    </select>
+    <label for="startPage">Start page (1-based)</label>
+    <input id="startPage" type="text" inputmode="numeric" value="1">
+    <label for="endPage">End page (1-based, max 5 pages per test)</label>
+    <input id="endPage" type="text" inputmode="numeric" value="2">
+    <small>Start with a 1–2 page sample. Large chapters may hit free-tier limits or use a lot of mobile memory.</small>
+    <div class="warning" style="margin-top:12px">This first version uses white rounded rectangles behind translated text. It may cover artwork and is not yet professional inpainting. It works best on clean pages with clearly separated speech bubbles.</div>
+    <button id="runBtn">Process sample pages</button>
+    <div class="progress"><div class="bar" id="bar"></div></div>
+    <div id="status">Waiting for PDF…</div>
+  </section>
+
+  <section class="panel hide" id="outputPanel">
+    <h2>3. Output preview</h2>
+    <div class="muted" id="summary"></div>
+    <div class="pages" id="previews"></div>
+    <button id="downloadBtn">Download Hinglish PDF</button>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const status = (s) => $("status").textContent = s;
+  const setProgress = n => $("bar").style.width = `${Math.max(0,Math.min(100,n))}%`;
+  let outputPages = [];
+
+  if (!window.pdfjsLib) {
+    status("Could not load PDF.js. Check your internet connection and refresh this page.");
+    $("runBtn").disabled = true;
+    return;
+  }
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+  function parseJson(text) {
+    const cleaned = text.trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"");
+    return JSON.parse(cleaned);
+  }
+
+  async function askGemini(apiKey, model, imageBase64, language) {
+    const prompt = `You are a professional manga localization editor. Inspect this manga page.
+Detect readable dialogue inside speech bubbles and readable narration boxes. Ignore page numbers, logos and tiny decorative marks.
+Translate each detected text into natural conversational Hinglish written in Roman letters (Hindi/Urdu speech in Latin script, with familiar English words where natural). Do NOT use Devanagari.
+Preserve character names, meaning, emotion, honorifics and speaker tone. Keep each translation concise enough to fit its original bubble. Do not invent missing dialogue.
+Original language: ${language}.
+Return ONLY valid JSON in this exact schema:
+{"items":[{"source":"original text","translation":"Hinglish translation","box":[x,y,width,height]}]}
+Coordinates must be integers from 0 to 1000, measured relative to the full image: x and y are the top-left of the original speech bubble/text region; width and height are its size. Include only clear, readable dialogue/narration. If none, return {"items":[]}.`;
+
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const response = await fetch(url, {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        contents:[{parts:[
+          {text:prompt},
+          {inline_data:{mime_type:"image/jpeg",data:imageBase64}}
+        ]}],
+        generationConfig:{temperature:0.2,responseMimeType:"application/json"}
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      const message = data?.error?.message || `API request failed (${response.status})`;
+      throw new Error(message);
+    }
+    const text = data?.candidates?.[0]?.content?.parts?.map(p=>p.text||"").join("");
+    if (!text) throw new Error("AI returned an empty response. Try again with a smaller page.");
+    return parseJson(text);
+  }
+
+  function drawOverlay(canvas, items) {
+    const ctx = canvas.getContext("2d");
+    for (const item of items) {
+      if (!Array.isArray(item.box) || item.box.length !== 4 || !item.translation) continue;
+      let [x,y,w,h] = item.box.map(v => Number(v)/1000);
+      if (![x,y,w,h].every(Number.isFinite)) continue;
+      x = Math.max(0,Math.min(1,x)); y = Math.max(0,Math.min(1,y));
+      w = Math.max(0,Math.min(1-x,w)); h = Math.max(0,Math.min(1-y,h));
+      const px=x*canvas.width, py=y*canvas.height, pw=w*canvas.width, ph=h*canvas.height;
+      if (pw<12 || ph<10) continue;
+      const pad=Math.max(3,Math.min(10,ph*.08));
+      ctx.fillStyle="#fff";
+      ctx.strokeStyle="#222";
+      ctx.lineWidth=Math.max(1,canvas.width/1200);
+      const r=Math.min(12,ph*.12);
+      ctx.beginPath();
+      ctx.roundRect(px,py,pw,ph,r);
+      ctx.fill();
+      ctx.stroke();
+      let fontSize=Math.max(9,Math.min(30,ph*.25));
+      const text=String(item.translation).replace(/\s+/g," ").trim();
+      const maxW=Math.max(10,pw-pad*2);
+      const maxH=Math.max(10,ph-pad*2);
+      function wrap(size) {
+        ctx.font=`600 ${size}px Arial, sans-serif`;
+        const words=text.split(" ");
+        const lines=[]; let line="";
+        for(const word of words){
+          const test=line ? line+" "+word : word;
+          if(ctx.measureText(test).width>maxW && line){lines.push(line);line=word;}
+          else line=test;
+        }
+        if(line) lines.push(line);
+        return lines;
+      }
+      let lines=wrap(fontSize);
+      while(fontSize>7 && (lines.length*fontSize*1.18>maxH || lines.some(line=>ctx.measureText(line).width>maxW))){
+        fontSize-=1; lines=wrap(fontSize);
+      }
+      ctx.font=`600 ${fontSize}px Arial, sans-serif`;
+      ctx.fillStyle="#111";
+      ctx.textAlign="center"; ctx.textBaseline="middle";
+      const lineH=fontSize*1.18;
+      const total=lines.length*lineH;
+      lines.forEach((line,i)=>ctx.fillText(line,px+pw/2,py+ph/2-total/2+lineH*(i+.5),maxW));
+    }
+  }
+
+  $("runBtn").addEventListener("click", async () => {
+    const file=$("pdfFile").files[0], key=$("apiKey").value.trim(), model=$("model").value.trim();
+    const start=parseInt($("startPage").value,10), end=parseInt($("endPage").value,10);
+    if(!file){status("Please choose a PDF first.");return;}
+    if(!key){status("Paste your Gemini API key first.");return;}
+    if(!model){status("Enter a model ID.");return;}
+    if(!Number.isInteger(start)||!Number.isInteger(end)||start<1||end<start||end-start>4){
+      status("For the first test, choose a valid range of no more than 5 pages.");return;
+    }
+    $("runBtn").disabled=true; $("outputPanel").classList.add("hide");
+    $("previews").innerHTML=""; outputPages=[]; setProgress(0);
+    try{
+      status("Opening PDF…");
+      const bytes=await file.arrayBuffer();
+      const pdf=await pdfjsLib.getDocument({data:bytes}).promise;
+      if(end>pdf.numPages) throw new Error(`This PDF has ${pdf.numPages} pages. Choose an end page within that range.`);
+      const count=end-start+1;
+      for(let pageNo=start;pageNo<=end;pageNo++){
+        status(`Rendering page ${pageNo}/${end}…`);
+        const page=await pdf.getPage(pageNo);
+        const viewport=page.getViewport({scale:1.45});
+        const canvas=document.createElement("canvas");
+        canvas.width=Math.floor(viewport.width); canvas.height=Math.floor(viewport.height);
+        await page.render({canvasContext:canvas.getContext("2d"),viewport}).promise;
+        const jpeg=canvas.toDataURL("image/jpeg",0.88).split(",")[1];
+        status(`AI is reading and translating page ${pageNo}/${end}…`);
+        const result=await askGemini(key,model,jpeg,$("language").value);
+        const items=Array.isArray(result.items)?result.items:[];
+        drawOverlay(canvas,items);
+        const image=canvas.toDataURL("image/jpeg",0.92);
+        outputPages.push({image,width:canvas.width,height:canvas.height,pageNo});
+        const img=document.createElement("img"); img.src=image; img.alt=`Translated page ${pageNo}`;
+        $("previews").appendChild(img);
+        setProgress(((pageNo-start+1)/count)*100);
+        status(`Finished page ${pageNo}. Detected ${items.length} text region(s).`);
+        page.cleanup();
+      }
+      $("summary").textContent=`Processed ${outputPages.length} page(s). Check every page before sharing or printing.`;
+      $("outputPanel").classList.remove("hide");
+      status("Done. Your sample is ready to export.");
+    }catch(err){
+      console.error(err);
+      status("Stopped: "+err.message+"\nCheck the API key, model access, internet connection and page range. Try one page first.");
+    }finally{$("runBtn").disabled=false;}
+  });
+
+  $("downloadBtn").addEventListener("click",()=>{
+    if(!outputPages.length)return;
+    const {jsPDF}=window.jspdf;
+    const first=outputPages[0];
+    const pdf=new jsPDF({orientation:first.width>=first.height?"landscape":"portrait",unit:"px",format:[first.width,first.height],compress:true});
+    outputPages.forEach((p,i)=>{
+      if(i) pdf.addPage([p.width,p.height],p.width>=p.height?"landscape":"portrait");
+      pdf.addImage(p.image,"JPEG",0,0,p.width,p.height,undefined,"FAST");
+    });
+    pdf.save("manga-hinglish-mvp.pdf");
+  });
+})();
+</script>
+</body>
+</html>
