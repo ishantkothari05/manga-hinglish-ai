@@ -185,7 +185,7 @@ Coordinates must be integers from 0 to 1000, measured relative to the full image
 
   if (!response.ok) throw new Error(data.detail || "Upload failed");
 
-  status("PDF uploaded successfully! Pages: " + data.pages);
+  status("PDF uploaded successfully! Pages: " + data.total_pages);
 } catch (error) {
   status("Upload failed: " + error.message);
 }
